@@ -11,12 +11,15 @@ local Urge = require('base.Urge')
 local StressReaction = require('base.StressReaction')
 local SayTask = require('tasks.common.SayTask')
 local SayTaskWithDelay = require('tasks.common.SayTaskWithDelay')
+local SaySpeed = require('tasks.common.SaySpeed')
 local Awareness = require('memory.Awareness')
 local Utilities = require ('base.Utilities')
 local EjectTask = require('tasks.common.Eject')
 
 local LandingAdvisory = Class(Behavior)
 local report_slow_or_fast_interval = s(14)
+local report_speed_on_descent_interval = s(10)
+local descent_altitude_delta = ft(5)
 
 local sinkrate_timer = s(999)
 local sinkrate_report_deadzone = s(10)
@@ -30,6 +33,8 @@ function LandingAdvisory:Constructor()
     local has_said_off_runway_shit = false
 
     Behavior.Constructor(self)
+    self.last_altitude = nil
+    self.last_speed_callout = nil
 
     local fast_or_slow_callout = function()
 
@@ -53,6 +58,44 @@ function LandingAdvisory:Constructor()
             end
         return
     end
+    local report_speed_on_descent = function()
+            local jester = GetJester()
+            local touching_ground = jester.awareness:GetObservation("touching_ground")
+            if touching_ground then
+                return
+            end
+
+            local gear_indicator_1 = jester.awareness:GetObservation("left_gear_indicator")
+            local gear_indicator_2 = jester.awareness:GetObservation("right_gear_indicator")
+            local gear_indicator_3 = jester.awareness:GetObservation("nose_gear_indicator")
+            if not gear_indicator_1 or not gear_indicator_2 or not gear_indicator_3 then
+                return
+            end
+
+            if gear_indicator_1 <= 0.9 or gear_indicator_2 <= 0.9 or gear_indicator_3 <= 0.9 then
+                return
+            end
+
+            local altitude = jester.awareness:GetObservation("barometric_altitude")
+            if not altitude or not self.last_altitude then
+                return
+            end
+
+            if altitude > (self.last_altitude - descent_altitude_delta) then
+                return
+            end
+
+            local airspeed = jester.awareness:GetObservation("indicated_airspeed")
+            if not airspeed then
+                return
+            end
+
+            local task = SaySpeed:new(airspeed, self.last_speed_callout)
+            jester:AddTask(task)
+            self.last_speed_callout = airspeed
+            return { task }
+        return
+    end
 
     self.say_fast_slow_urge = Urge:new({
                 time_to_release = report_slow_or_fast_interval,
@@ -60,6 +103,12 @@ function LandingAdvisory:Constructor()
                 stress_reaction = StressReaction.fixation,
             })
     self.say_fast_slow_urge:Restart()
+    self.say_speed_on_descent_urge = Urge:new({
+                time_to_release = report_speed_on_descent_interval,
+                on_release_function = report_speed_on_descent,
+                stress_reaction = StressReaction.fixation,
+            })
+    self.say_speed_on_descent_urge:Restart()
 
 end
 
@@ -126,9 +175,13 @@ function LandingAdvisory:Tick()
     local airspeed = GetJester().awareness:GetObservation("indicated_airspeed")
     local touching_ground = GetJester().awareness:GetObservation("touching_ground")
     local on_runway = GetJester().awareness:GetObservation("on_runway")
+    local altitude = GetJester().awareness:GetObservation("barometric_altitude")
 
     if self.say_fast_slow_urge then
         self.say_fast_slow_urge:Tick()
+    end
+    if self.say_speed_on_descent_urge then
+        self.say_speed_on_descent_urge:Tick()
     end
 
     checklist_timer = checklist_timer + Utilities.GetTime().dt
@@ -151,6 +204,9 @@ function LandingAdvisory:Tick()
     end
 
     self:DangerousLandingStuff()
+    if altitude then
+        self.last_altitude = altitude
+    end
 
 end
 
